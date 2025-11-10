@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>High Definition Audio Extractor</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap');
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #f7f7f7;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+        }
+        .container-card {
+            background: white;
+            padding: 2rem;
+            border-radius: 1.5rem;
+            box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.1), 0 10px 10px -5px rgba(0, 0, 0, 0.04);
+            max-width: 90%;
+            width: 500px;
+            text-align: center;
+            border: 1px solid #e5e7eb;
+        }
+        .file-upload-box {
+            border: 2px dashed #a5b4fc;
+            background-color: #f0f4ff;
+            padding: 3rem 1.5rem;
+            border-radius: 0.75rem;
+            transition: all 0.3s ease;
+            cursor: pointer;
+        }
+        .file-upload-box:hover {
+            background-color: #e0e7ff;
+        }
+        #file-input {
+            display: none;
+        }
+    </style>
+</head>
+<body>
+
+    <div class="container-card">
+        <h1 class="text-3xl font-bold mb-2 text-gray-800">
+            <svg class="inline w-7 h-7 mr-2 text-indigo-500" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19V6l12-3v13M9 19c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2zm12-3c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2zM9 10l12-3"></path></svg>
+            HD Audio Extractor
+        </h1>
+        <p class="text-gray-500 mb-6">Extract high-quality uncompressed audio (WAV) from your video files.</p>
+
+        <div class="file-upload-box" id="drop-zone">
+            <p class="text-indigo-600 font-semibold text-lg">Drag & Drop Video Here</p>
+            <p class="text-sm text-gray-500 mt-1">or click to select file (MP4, MOV, WEBM)</p>
+            <input type="file" id="file-input" accept="video/*">
+        </div>
+
+        <button id="extract-button"
+                class="w-full mt-6 py-3 px-4 bg-indigo-600 text-white font-semibold rounded-xl shadow-lg hover:bg-indigo-700 transition duration-300 disabled:opacity-50 disabled:cursor-not-allowed"
+                disabled>
+            Extract Audio (WAV)
+        </button>
+
+        <div id="status-message" class="mt-4 p-3 text-sm text-gray-700 bg-gray-100 rounded-lg hidden"></div>
+        <a id="download-link" class="hidden mt-4 inline-block py-2 px-4 bg-green-500 text-white font-semibold rounded-lg hover:bg-green-600 transition duration-300" href="#" download>Download Audio File</a>
+    </div>
+
+    <script>
+        // Set up global environment variables for Firebase (required by all Firestore apps)
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : null;
+        const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+
+        const fileInput = document.getElementById('file-input');
+        const dropZone = document.getElementById('drop-zone');
+        const extractButton = document.getElementById('extract-button');
+        const statusMessage = document.getElementById('status-message');
+        const downloadLink = document.getElementById('download-link');
+
+        let videoFile = null;
+
+        // --- UI Utility Functions ---
+
+        /** Updates the status message box. */
+        function updateStatus(message, isError = false, isSuccess = false) {
+            statusMessage.textContent = message;
+            statusMessage.classList.remove('hidden', 'bg-red-100', 'text-red-700', 'bg-green-100', 'text-green-700');
+
+            if (isError) {
+                statusMessage.classList.add('bg-red-100', 'text-red-700');
+                console.error('Extraction Error:', message);
+            } else if (isSuccess) {
+                statusMessage.classList.add('bg-green-100', 'text-green-700');
+            } else {
+                statusMessage.classList.add('bg-gray-100', 'text-gray-700');
+            }
+        }
+
+        /** Handles the file selection and UI update. */
+        function handleFile(file) {
+            if (!file || !file.type.startsWith('video/')) {
+                updateStatus('Error: Please upload a valid video file.', true);
+                extractButton.disabled = true;
+                videoFile = null;
+                return;
+            }
+
+            videoFile = file;
+            updateStatus(`Video loaded: ${file.name}. Click 'Extract Audio' to begin.`, false, true);
+            extractButton.disabled = false;
+            downloadLink.classList.add('hidden');
+        }
+
+        // --- Event Listeners for File Input ---
+
+        fileInput.addEventListener('change', (e) => {
+            if (e.target.files.length > 0) {
+                handleFile(e.target.files[0]);
+            }
+        });
+
+        dropZone.addEventListener('click', () => fileInput.click());
+
+        // Handle Drag and Drop
+        ['dragenter', 'dragover', 'dragleave', 'drop'].forEach(eventName => {
+            dropZone.addEventListener(eventName, preventDefaults, false);
+            document.body.addEventListener(eventName, preventDefaults, false);
+        });
+
+        function preventDefaults(e) {
+            e.preventDefault();
+            e.stopPropagation();
+        }
+
+        dropZone.addEventListener('drop', (e) => {
+            const dt = e.dataTransfer;
+            const files = dt.files;
+            if (files.length > 0) {
+                handleFile(files[0]);
+            }
+        }, false);
+
+        // --- Core Audio Extraction Logic (Web Audio API) ---
+
+        /**
+         * Converts audio buffer to WAV file blob.
+         * Based on Recorder.js and Audacity specifications.
+         * @param {AudioBuffer} audioBuffer - The buffer containing the audio data.
+         * @returns {Blob} - The resulting WAV file blob.
+         */
+        function bufferToWave(audioBuffer) {
+            const numOfChan = audioBuffer.numberOfChannels;
+            const length = audioBuffer.length * numOfChan * 2 + 44; // Total byte count for the final WAV file
+            const buffer = new ArrayBuffer(length);
+            const view = new DataView(buffer);
+            const sampleRate = audioBuffer.sampleRate;
+            const format = 1; // PCM
+            const bitDepth = 16;
+            const byteRate = sampleRate * numOfChan * bitDepth / 8;
+            const blockAlign = numOfChan * bitDepth / 8;
+
+            // Write RIFF header
+            /* RIFF identifier */
+            writeString(view, 0, 'RIFF');
+            /* RIFF chunk size */
+            view.setUint32(4, length - 8, true);
+            /* RIFF type */
+            writeString(view, 8, 'WAVE');
+            /* format chunk identifier */
+            writeString(view, 12, 'fmt ');
+            /* format chunk length */
+            view.setUint32(16, 16, true);
+            /* sample format (raw) */
+            view.setUint16(20, format, true);
+            /* channel count */
+            view.setUint16(22, numOfChan, true);
+            /* sample rate */
+            view.setUint32(24, sampleRate, true);
+            /* byte rate (sample rate * block align) */
+            view.setUint32(28, byteRate, true);
+            /* block align (channel count * bytes per sample) */
+            view.setUint16(32, blockAlign, true);
+            /* bits per sample */
+            view.setUint16(34, bitDepth, true);
+            /* data chunk identifier */
+            writeString(view, 36, 'data');
+            /* data chunk length */
+            view.setUint32(40, length - 44, true);
+
+            // Write PCM audio data
+            let offset = 44;
+            const volume = 1.0;
+            for (let i = 0; i < audioBuffer.length; i++) {
+                for (let channel = 0; channel < numOfChan; channel++) {
+                    // Get float value from [-1.0, 1.0]
+                    const sample = audioBuffer.getChannelData(channel)[i] * volume;
+                    // Convert to 16-bit signed integer
+                    let s = Math.max(-1, Math.min(1, sample));
+                    view.setInt16(offset, s * (0x7FFF), true);
+                    offset += 2;
+                }
+            }
+
+            return new Blob([view], { type: 'audio/wav' });
+        }
+
+        /** Helper function to write a string to a DataView. */
+        function writeString(view, offset, string) {
+            for (let i = 0; i < string.length; i++) {
+                view.setUint8(offset + i, string.charCodeAt(i));
+            }
+        }
+
+        /** Main extraction handler. */
+        async function extractAudio() {
+            if (!videoFile) {
+                updateStatus('Please upload a video file first.', true);
+                return;
+            }
+
+            extractButton.disabled = true;
+            updateStatus('Decoding video audio track... This may take a moment for large files.');
+
+            try {
+                // 1. Setup AudioContext and file reader
+                const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+                const fileReader = new FileReader();
+
+                // Wait for the file to be read into an ArrayBuffer
+                const arrayBuffer = await new Promise((resolve, reject) => {
+                    fileReader.onload = (e) => resolve(e.target.result);
+                    fileReader.onerror = reject;
+                    fileReader.readAsArrayBuffer(videoFile);
+                });
+
+                // 2. Decode the media data
+                updateStatus('Decoding complete. Processing audio buffer...');
+                const audioBuffer = await audioCtx.decodeAudioData(arrayBuffer);
+
+                // 3. Convert the AudioBuffer to a high-quality WAV Blob
+                updateStatus('Converting audio to high-quality WAV format...');
+                const wavBlob = bufferToWave(audioBuffer);
+
+                // 4. Create download link
+                const audioUrl = URL.createObjectURL(wavBlob);
+                downloadLink.href = audioUrl;
+
+                // Create a clean filename
+                const originalName = videoFile.name.split('.').slice(0, -1).join('.');
+                downloadLink.download = `${originalName}-extracted.wav`;
+
+                updateStatus('Extraction successful! Download your high-quality WAV file below.', false, true);
+                downloadLink.classList.remove('hidden');
+
+            } catch (error) {
+                updateStatus(`Failed to extract audio. Check your video format or file size. Error: ${error.message}`, true);
+            } finally {
+                extractButton.disabled = false;
+            }
+        }
+
+        extractButton.addEventListener('click', extractAudio);
+
+        // --- Initial State and Setup ---
+        window.onload = () => {
+             // We are not using Firestore, but this is a standard guard for the environment.
+             console.log("Audio Extractor initialized.");
+        };
+
+    </script>
+</body>
+</html>
+
+
